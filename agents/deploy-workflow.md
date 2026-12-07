@@ -2,16 +2,11 @@
 
 How code gets from edit → commit → Railway. Covers the two-machine sync rule, staging/production deploy mechanics, frontend build requirements, service worker caching, and the Railway CLI gap.
 
-## Two-machine sync rule
+## Single-machine git (as of 2026-12-07)
 
-The project folder lives in Synology Drive, two-way synced between **the desktop and the laptop**. The git repo (`.git/`) lives on the **laptop only**.
+The project folder lives in Synology Drive. Git now runs from **this desktop (D01) only** — the old laptop-only `.git` setup was retired because carrying the laptop around just to commit was too much friction, and the desktop is reachable remotely anyway. `git` commands (status/add/commit/push) are fine to run from this box.
 
-**Rules:**
-- Edit code from any machine. Synology will sync the working tree.
-- **Run `git` only from the laptop.** Never `git status / add / commit / push / branch / checkout` from the desktop — the desktop has no `.git`, and partial sync states cause tracking conflicts.
-- Before committing on the laptop, confirm Synology sync is **idle on both ends** (no pending up/down arrows). Don't edit on the desktop while a commit is in flight on the laptop.
-- Deploy (`git push origin master`, staging push) happens **from the laptop** after sync settles.
-- If Claude is invoked on the desktop, expect "edits ready, commit from laptop" handoffs. Don't attempt git operations on desktop.
+If another machine (e.g. the laptop) still has an old `.git/` checkout of this folder, don't run git commands from it — Synology doesn't sync `.git/` itself, so that clone is now stale and disconnected from this one. Either delete its `.git/` or just stop using it for this project.
 
 ## Deploy targets
 

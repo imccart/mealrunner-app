@@ -358,6 +358,67 @@ def _get_product_prices(product_ids: list[str], location_id: str) -> dict[str, d
     return results
 
 
+def get_product_by_upc(upc: str, location_id: str, fulfillment: str = "curbside") -> KrogerProduct | None:
+    """Look up one known product directly by UPC, via the same /products
+    search endpoint used everywhere else in this file but filtered by exact
+    `filter.productId` instead of a fuzzy text term.
+
+    Used to check whether a *specific* UPC we already have on file (a saved
+    preference) is still orderable, rather than re-deriving it from a
+    keyword search on the grocery item's name — a saved product's catalog
+    description doesn't necessarily contain the words the item is named
+    after (e.g. "oat milk creamer" -> "Planet Oat ... Oatmilk", no
+    "creamer" in the title), so a keyword search can miss a UPC that is
+    fully in stock. `filter.productId` is an exact-match filter, documented
+    by Kroger as accepting the product's UPC, so it sidesteps that mismatch
+    entirely rather than depending on the separate singular
+    `/products/{id}` path (which this codebase has only ever called with
+    Kroger's internal `productId` field, not a bare UPC — an unverified
+    substitution we don't want to depend on here).
+
+    Returns None if the product no longer exists (discontinued UPC), the
+    request fails, or it isn't currently fulfillable in `fulfillment` mode.
+    """
+    resp = None
+    for attempt in range(3):
+        try:
+            resp = requests.get(
+                f"{BASE_URL}/products",
+                params={"filter.productId": upc, "filter.locationId": location_id},
+                headers=_headers(),
+                timeout=10,
+            )
+        except requests.exceptions.RequestException:
+            return None
+        if resp.status_code == 429:
+            time.sleep(1.0 * (attempt + 1))
+            continue
+        break
+    if resp is None or resp.status_code != 200:
+        return None
+    rows = resp.json().get("data", [])
+    if not rows:
+        return None
+    item = rows[0]
+    sub = item.get("items", [{}])[0] if item.get("items") else {}
+    price_info = sub.get("price", {})
+    ff = sub.get("fulfillment", {})
+    in_stock = ff.get(fulfillment, False) if fulfillment == "delivery" else (ff.get("curbside", False) or ff.get("inStore", False))
+    return KrogerProduct(
+        product_id=item.get("productId", ""),
+        upc=item.get("upc", upc),
+        description=item.get("description", ""),
+        brand=item.get("brand", ""),
+        size=sub.get("size", ""),
+        price=price_info.get("regular"),
+        promo_price=price_info.get("promo"),
+        in_stock=in_stock,
+        curbside=ff.get("curbside", False),
+        delivery=ff.get("delivery", False),
+        image_url=_extract_image_url(item),
+    )
+
+
 def get_preferred_products(conn: DictConnection, user_id: str, search_term: str, limit: int = 3) -> list[KrogerProduct]:
     """Get recent preferred products for a search term, ranked by recency then selection > receipt.
 

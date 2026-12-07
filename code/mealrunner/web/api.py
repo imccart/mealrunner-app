@@ -2983,16 +2983,15 @@ async def update_quantity(body: dict, request: Request):
 @router.post("/order/select-defaults")
 async def select_defaults(request: Request):
     """Auto-fill each unselected item on the current order with the user's
-    most-picked product for that item, provided (a) they've picked it 3+
-    times and (b) it's currently available at their Kroger location.
+    most recently picked product for that item, provided it's currently
+    available at their Kroger location.
 
-    Threshold of 3 balances "confident preference" against beta-limited
-    history. Availability is checked via Kroger search with
-    fulfillment=curbside, which only returns products currently pickupable
-    at the store — a UPC we picked 3 weeks ago that's since gone
-    out-of-stock or discontinued won't show up and gets skipped.
+    Availability is checked by looking up the saved UPC directly
+    (fulfillment=curbside) rather than re-searching by the item's name —
+    a UPC we picked before that's since gone out-of-stock or discontinued
+    comes back unavailable and gets skipped.
     """
-    from mealrunner.kroger import search_products_fast
+    from mealrunner.kroger import get_product_by_upc
     from mealrunner.stores import get_kroger_location_id
     from mealrunner.planner import load_rolling_week
     import anyio
@@ -3031,7 +3030,7 @@ async def select_defaults(request: Request):
     for r in pending:
         item_name = r["name"]
         top = conn.execute(
-            text("""SELECT search_term, upc FROM product_preferences
+            text("""SELECT upc FROM product_preferences
                     WHERE user_id = :uid
                       AND LOWER(search_term) = LOWER(:name)
                       AND upc != ''
@@ -3044,24 +3043,31 @@ async def select_defaults(request: Request):
             continue
         candidates.append({
             "item_name": item_name,
-            "search_term": top["search_term"],
             "upc": top["upc"],
         })
 
     # Parallel availability check — bounded concurrency to be gentle on
     # Kroger's rate limit. Blocking requests.* must be offloaded so the
     # event loop doesn't stall for other in-flight requests.
+    #
+    # Looks up each candidate's known UPC directly via an exact
+    # filter.productId match on Kroger's product search, rather than
+    # re-deriving it from a keyword search on the item name. A keyword
+    # search is a crude proxy for "is
+    # this exact product still available" — Kroger's catalog description
+    # for a saved product doesn't necessarily contain the words the item
+    # is named after (e.g. "oat milk creamer" -> "Planet Oat ... Oatmilk",
+    # no "creamer" in the title), so the search can miss a UPC that is
+    # fully in stock, and the item silently never gets auto-filled.
     sem = asyncio.Semaphore(4)
 
     async def _verify(c):
         async with sem:
-            products = await anyio.to_thread.run_sync(
-                lambda: search_products_fast(
-                    term=c["search_term"], limit=50,
-                    fulfillment="curbside", location_id=location_id,
-                )
+            match = await anyio.to_thread.run_sync(
+                lambda: get_product_by_upc(c["upc"], location_id, fulfillment="curbside")
             )
-        match = next((p for p in products if p.upc == c["upc"]), None)
+        if match is not None and not match.in_stock:
+            match = None
         return c, match
 
     results = await asyncio.gather(*(_verify(c) for c in candidates))
